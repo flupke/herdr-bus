@@ -43,6 +43,16 @@ consumer, a tap, an asker and an answerer, says which consumer name a script of 
 gives to read another machine's bus, and reports where the skill left it unsure. Fix the skill
 until it reports nothing that matters.
 
+A pre-fill of herdr-bowtie's monitored command classes for herdr-bus is tested by three checks:
+
+1. `herdr-bowtie monitored prefill report` shows a measured run of each class on each computer
+   that `herdr-bowtie monitored prefill computers` lists.
+2. `herdr-bowtie monitored prefill join` succeeds.
+3. A monitored run of the gate passes:
+   `herdr-bowtie run-monitored -- scripts/dev-shell scripts/check check`.
+
+The measured runs keep to the rule of "The user's bus" below.
+
 A change to docs alone is tested by searching README.md, AGENTS.md, CONTEXT.md, SPEC.md,
 CODING_STANDARDS.md, the skills of `.agents/skills/` and the crates' doc comments for each
 statement of what it changes, until all agree with it.
