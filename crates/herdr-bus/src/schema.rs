@@ -1,5 +1,6 @@
+use std::cell::Cell;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 
@@ -91,7 +92,7 @@ pub(crate) fn open(path: &Path) -> Result<(Connection, Uuid)> {
         source,
     })?;
     let mut connection = Connection::open(path)?;
-    connection.busy_timeout(BUSY_TIMEOUT)?;
+    connection.busy_handler(Some(wait_for_lock))?;
     let applied = refuse_newer(&connection, path)?;
     use_wal(&connection)?;
     connection.pragma_update(None, "foreign_keys", "ON")?;
@@ -100,6 +101,30 @@ pub(crate) fn open(path: &Path) -> Result<(Connection, Uuid)> {
     }
     let id = connection.query_row("SELECT id FROM bus", [], |row| parsed(row, 0))?;
     Ok((connection, id))
+}
+
+// rusqlite takes the busy handler as a plain `fn`, which holds no state of its own. A wait
+// runs within one statement on one thread, and starts again at try 0, so connections that
+// share a thread never share a wait.
+thread_local! {
+    static WAITING_SINCE: Cell<Instant> = Cell::new(Instant::now());
+}
+
+/// `SQLite`'s own busy timeout sleeps up to 100 ms between tries, so a writer starves while
+/// others write back to back, each holding the lock through its commit's fsync.
+fn wait_for_lock(tries: i32) -> bool {
+    let now = Instant::now();
+    if tries == 0 {
+        WAITING_SINCE.set(now);
+    }
+    if now.duration_since(WAITING_SINCE.get()) >= BUSY_TIMEOUT {
+        return false;
+    }
+    let jitter = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.subsec_nanos() % 1_000_000);
+    std::thread::sleep(Duration::from_micros(100) + Duration::from_nanos(jitter.into()));
+    true
 }
 
 fn create_private_dir(path: &Path) -> std::io::Result<()> {

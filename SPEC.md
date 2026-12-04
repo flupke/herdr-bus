@@ -94,7 +94,9 @@ ack it to skip it, or leave it unacked to stop there.
 
 - One file: `$XDG_DATA_HOME/herdr-bus/bus.db` (default
   `~/.local/share/herdr-bus/bus.db`), overridable with `HERDR_BUS_DB`.
-- `journal_mode=WAL`, `busy_timeout=5000`, `foreign_keys=ON`.
+- `journal_mode=WAL`, `foreign_keys=ON`. A connection waits up to 5 s for a
+  lock, trying again within about a millisecond, so that a writer gets a turn
+  far more often while others write back to back.
 - Schema version in `PRAGMA user_version`; the crate migrates on open. A
   file whose version is newer than the crate knows is refused with a clear
   error, before any write (another program's newer build opened it first).

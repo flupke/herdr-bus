@@ -324,12 +324,12 @@ fn concurrent_publishers_and_consumers_lose_nothing() {
         for producer in ["p", "q"] {
             let producing = &producing;
             scope.spawn(move || {
+                let _done = ProducerDoneOnDrop(producing);
                 let bus = Bus::open(path).unwrap();
                 for n in 0..PER_PRODUCER {
                     bus.publish("events", &message(&format!("{producer}{n}")))
                         .unwrap();
                 }
-                producing.fetch_sub(1, Ordering::SeqCst);
             });
         }
         let inbox = scope.spawn(|| consume("inbox"));
@@ -342,6 +342,14 @@ fn concurrent_publishers_and_consumers_lose_nothing() {
             pulled.iter().collect::<HashSet<_>>().len(),
             2 * PER_PRODUCER
         );
+    }
+}
+
+struct ProducerDoneOnDrop<'a>(&'a AtomicUsize);
+
+impl Drop for ProducerDoneOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
