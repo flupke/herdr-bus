@@ -11,8 +11,8 @@ mod where connections are made and inspected.
 Two pieces:
 
 - **herdr-bus**: Rust crates, a library and the `herdr-bus` command,
-  storing messages in one SQLite file, used as an append-only log with one
-  cursor per connection.
+  storing messages in one SQLite file, used as a log with one cursor per
+  connection, which grows at its end and loses only what a prune deletes.
 - **herdr-patch**: a herdr-app mod that lists the outputs and the
   consumers, connects them, and shows messages and cursors.
 
@@ -73,9 +73,13 @@ with the consumer (Sessions).
   The bus does not record who took a request: one program answers the
   requests of an output, and a second take, `taken_before`, is its own
   before a crash.
+- **Prune**: deleting the old messages nobody needs any more, then
+  rewriting the file so that their space goes back to the disk
+  (Retention).
 
 Producers don't know their consumers. Connecting later and replaying
-history works because messages are kept.
+history works because messages are kept, until a prune deletes those that
+every connection reading them acknowledged.
 
 Delivery is at-least-once: a consumer that crashes after handling a
 message but before acknowledging it sees it again. Consumers are
@@ -225,6 +229,7 @@ bus.delete("events")?;                // returns the ids of the connections it r
 bus.messages(&MessageQuery { output: Some("events".into()), ..Default::default() })?;
 bus.message(seq)?;
 bus.positions("inbox")?;              // each enabled connection's cursor and newest seq, for serve
+bus.prune(Duration::from_secs(7 * 86_400))?;   // or bus.prune_dry_run(…), which deletes nothing
 
 // A consumer that waits: a session with `herdr-bus serve` (Sessions), which the
 // `herdr-bus-client` crate starts with `herdr-bus` from PATH, or with a login
@@ -260,15 +265,20 @@ The library's public types: `Bus`, `Output` (what a program declares),
 `Position`, `Start`, `TAP`, `Seq`, `ConnectionId`,
 `Request { deadline, taken, reply }` (a request as the bus holds it),
 `Reply { data, replied }`, `RequestState { deadline, taken, replied }` (what
-a delivery says of a request), `Take`, `Outcome`, `Error`, `Result`,
+a delivery says of a request), `Take`, `Outcome`,
+`Pruned { dry_run, deleted, held, file }` (what a prune did),
+`Held { connection, consumer, output, messages, oldest }`,
+`BusFile { before, after, rewritten, failure }`, `Error`, `Result`,
 `Timestamp`, `Uuid` and `DB_VARIABLE`. Every `consumer` argument takes a
 bare or full name, which the bus completes.
 
 Rules:
 
 - `ack(connection, seq)` moves the cursor to `seq` if it is higher; acks
-  are idempotent. A `seq` that is not a message of the connection's output
-  is refused: it would skip messages not yet delivered.
+  are idempotent. A `seq` at or below the cursor succeeds and changes
+  nothing, a message a prune deleted included. A `seq` past the cursor that
+  is not a message of the connection's output is refused: it would skip
+  messages not yet delivered.
 - `pull` never moves cursors by itself.
 - `connect` on a connection that exists is a no-op: it keeps its cursor and
   `enabled`, ignores `Start`, and returns its id.
@@ -299,6 +309,12 @@ Rules:
   reply, read under the write lock, so that a take that read the clock
   before the deadline has committed: `TimedOut { taken: false }` is final.
 - `take`, `reply` and `outcome` refuse a seq that is no request.
+- `prune(older_than)` follows Retention's rule, and returns what it
+  deleted, the connections that hold messages older than the margin
+  (`held`, by id, each with how many and when the oldest was published),
+  and the file: its size before and after, its `-wal` file included,
+  whether it was rewritten, and why a step of the rewrite failed. `prune_dry_run` returns the same and deletes
+  nothing.
 - Writes run in short `BEGIN IMMEDIATE` transactions.
 - `herdr_bus_client::Client::pull` returns what `Bus::pull` would, and
   where that is nothing, waits for a notify and asks again. Once the
@@ -378,6 +394,7 @@ herdr-bus outputs                            # the outputs, with their connectio
 herdr-bus connections                        # with lag per connection
 herdr-bus messages [--output …] [--connection …] [--before SEQ] [--limit N]
 herdr-bus message <seq>
+herdr-bus prune --older-than 7d [--dry-run]  # delete old acknowledged messages (Retention)
 herdr-bus id                                 # this bus's id
 herdr-bus skill                              # a SKILL.md that teaches an agent to use the bus
 ```
@@ -409,6 +426,15 @@ name (a tap shows in `connections` only);
 of its output past its cursor), `created`. `disconnect` prints `{"id"}`;
 `delete` prints `{"deleted": "<output>", "disconnected": [<ids>]}`; `id`
 prints `{"id": "<uuid>"}`, and without `--json` the UUID on a line.
+`prune` prints `{"dry_run": bool, "deleted": 3, "held": [{"connection",
+"consumer", "output", "messages", "oldest"}], "file": {"before", "after",
+"rewritten", "failure"}}`: `deleted` is what a dry run would delete,
+`messages` how many messages older than the margin the connection has not
+acknowledged, `oldest` when the oldest of them was published, sizes in
+bytes, `rewritten` false on a dry run and when the file had no free room,
+and `failure`, present only when a step failed, why the rewrite or the
+emptying of the `-wal` file failed. `--older-than` takes a duration such as `7d`, `12h`
+or `0s`, a day being 24 hours.
 
 `skill` prints a skill for agents (`crates/herdr-bus-cli/SKILL.md`): the
 model, how to produce, consume, tap and wait, and the mistakes to avoid. It
@@ -472,7 +498,10 @@ Consumer → `serve`:
   "id": "…", "taken": false}}`: later, exactly one of the two for each
   `request` line the session answered, unasked. `timeout` comes once the
   deadline has passed with no reply, by `Bus::outcome`: `taken: false`
-  guarantees that the request is never handled.
+  guarantees that the request is never handled. A request that a prune
+  deleted before the session read its reply comes as a `timeout` with
+  `taken: true`: it may have been handled. `herdr-bus request` answers it
+  the same way.
 - `{"taken": {"seq": 44, "state": "taken"}}`: the answer to `take`, the
   state one of `taken`, `taken_before`, `replied` and `expired`.
 - `{"replied": {"to": 44}}`: the answer to `reply`.
@@ -519,11 +548,38 @@ crate of its own beside the bus, which the bus crate does not depend on.
 
 ## Retention
 
-History is kept forever in v1: nothing deletes messages, requests and
-their replies, or connections' past, a deleted output's messages included. Pruning is
-added later if the file grows enough to
-matter; when it is, a message must only go once every connection that
-reads it, taps included, has a cursor past it.
+A prune deletes a message when all three hold:
+
+1. It was published longer ago than the margin the caller gives, by the
+   clock of the bus's machine. Scanning in seq order, the first message
+   that is not older ends the scan: a clock set back keeps what follows.
+2. Every connection that reads it has acknowledged it: the connections on
+   its output, and every tap, enabled or disabled. A message that no
+   connection reads, such as one of a deleted output with no tap, passes.
+3. It is not a request with no reply whose deadline is still ahead.
+
+A request goes with its reply, and a message with its id: the same id
+published again makes a new message. `message` and `outcome` answer as for
+a seq the bus never gave, and a connection made from the beginning starts
+at the oldest message left. A seq is never given twice, also once every
+message is gone (`AUTOINCREMENT`).
+
+It deletes in writes of at most 500 messages, with a 20 ms pause between
+them, so that other programs keep writing. Each write reads the
+connections again, so a connection made meanwhile keeps what remains. The
+prune never overrides a connection that holds messages back: it names it,
+and its owner removes it with `disconnect`.
+
+Then, on a real run, it rewrites the file with `VACUUM` when the file has
+free room, and empties the `-wal` file with a `TRUNCATE` checkpoint, so
+that the space goes back to the disk. The rewrite holds the write lock
+while it runs: other writers wait, measured at 0.5 to 1.6 s per 160 MB the
+file keeps, and fail past the 5 s busy timeout. It needs free disk space
+of about twice what the file keeps. A rewrite that fails leaves the
+deletions, and the report says why.
+
+Nothing runs a prune by itself, since the bus has no process: a program
+calls it, such as once a day with a margin of 7 days.
 
 ## herdr-patch (mod)
 
@@ -572,7 +628,7 @@ Later, not v1: a canvas with draggable nodes and wires (`paint_path`).
   telling a consumer that is down from a slow one: both are a timeout.
 - Access control between programs, and registering consumers: a
   consumer is known by its connections alone.
-- Deleting history (no `prune`; see Retention).
+- Pruning by itself: a program runs `prune` when it wants (Retention).
 - Failure handling in the bus: no `fail`, `retry`, `drop`, dead-letter
   list or delivery limit. A message that keeps crashing its consumer
   blocks its connection, which shows as growing lag in herdr-patch.

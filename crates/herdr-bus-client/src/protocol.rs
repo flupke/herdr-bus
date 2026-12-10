@@ -56,7 +56,8 @@ pub enum Line {
     /// The reply to the request at `to`, which the session asked: unasked, once.
     Reply { to: Seq, id: Uuid, data: Value },
     /// The deadline of the request at `to`, which the session asked, passed with no reply:
-    /// unasked, once. `taken: false` is final: nobody will ever handle it.
+    /// unasked, once. `taken: false` is final: nobody will ever handle it. A request a prune
+    /// deleted before the session read its reply comes with `taken: true`.
     Timeout { to: Seq, id: Uuid, taken: bool },
     /// The answer to [`Call::Take`].
     Taken { seq: Seq, state: Take },

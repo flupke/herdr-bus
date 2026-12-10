@@ -1,7 +1,6 @@
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
-use crate::connections::output_of;
 use crate::messages::{SELECT, limit as sql_limit, stored};
 use crate::{Bus, ConnectionId, Error, Message, Request, RequestState, Result, Seq, TAP};
 
@@ -71,10 +70,14 @@ impl Bus {
     }
 
     /// Acknowledges the message at `seq` on `connection`, and every one before it there: its
-    /// cursor moves to `seq` unless it is past it already. Acknowledging twice changes nothing.
+    /// cursor moves to `seq` unless it is past it already. Acknowledging twice changes nothing,
+    /// and neither does an ack at or below the cursor of a message a prune deleted since.
     pub fn ack(&self, connection: ConnectionId, seq: Seq) -> Result<()> {
         self.write(|tx| {
-            let reads = output_of(tx, connection)?;
+            let (reads, cursor) = reader_of(tx, connection)?;
+            if seq.0 <= cursor {
+                return Ok(());
+            }
             let output: Option<String> = tx
                 .query_row(
                     "SELECT output FROM messages WHERE seq = ?1",
@@ -116,6 +119,16 @@ impl Bus {
                 .collect::<rusqlite::Result<_>>()?)
         })
     }
+}
+
+fn reader_of(tx: &Transaction, connection: ConnectionId) -> Result<(String, i64)> {
+    tx.query_row(
+        "SELECT output, cursor FROM connections WHERE id = ?1",
+        [connection.0],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .optional()?
+    .ok_or(Error::UnknownConnection(connection))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

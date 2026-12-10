@@ -73,7 +73,16 @@ can affect:
     each `reply` line to the asker's session as it is given, naming its request by `to`, while
     a `get_messages` there is still answered. A `publish` line puts a message on the bus. A
     `timeout_ms` of 0 brings `timeout` with `"taken": false`. The same through `ssh localhost`.
-13. An older bus file: a file made by the fixed point's binary (`cargo install … --rev <fixed
+13. A prune: run `$b prune --older-than 0s` between the steps of checks 1, 2, 3 and 10:
+    every message not yet acknowledged is still pulled, and a request waiting for its reply
+    stays. With a connection left behind, `--dry-run` and the real run both name it, with its
+    count. Large messages acknowledged and pruned leave `messages` without them and the file
+    on disk smaller; publish, ack and prune ten times over leave its size as it was. Check 4
+    with a loop of prunes beside it, each publisher with ids of its own, since a prune lets an
+    id it deleted be published again: every id arrives once, and no command fails with
+    "database is locked". A file made by the fixed point's binary, pruned, still opens with
+    that binary.
+14. An older bus file: a file made by the fixed point's binary (`cargo install … --rev <fixed
     point>`, as below), with messages, opens with the change's binary, which migrates it, and
     keeps its messages.
 

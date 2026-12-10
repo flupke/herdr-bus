@@ -6,6 +6,14 @@ use herdr_bus::{Bus, Message, Outcome, Seq};
 
 use crate::watch::{BACKSTOP, SETTLE, instant_of, watch};
 
+/// A request that a prune deleted before its reply was read: it may have been handled.
+pub(crate) fn outcome(bus: &Bus, seq: Seq) -> herdr_bus::Result<Outcome> {
+    match bus.outcome(seq) {
+        Err(herdr_bus::Error::NotARequest(_)) => Ok(Outcome::TimedOut { taken: true }),
+        outcome => outcome,
+    }
+}
+
 pub(crate) fn ask(
     bus: &Bus,
     path: &Path,
@@ -24,7 +32,7 @@ pub(crate) fn ask(
     loop {
         let now = Instant::now();
         if now >= look {
-            match bus.outcome(seq)? {
+            match outcome(bus, seq)? {
                 Outcome::Pending { deadline } => look = (now + BACKSTOP).min(instant_of(deadline)),
                 outcome => return Ok((seq, outcome)),
             }

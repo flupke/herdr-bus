@@ -15,7 +15,8 @@ you run a command for the first time.
 - An **output** is a named place messages are published on, such as `reviewer-comments`. Its
   name is the bus's, whoever publishes on it: several programs may.
 - A **message** is an envelope, `id`, `type`, `subject`, `time`, `data` and `links`, appended
-  for good to one output, at a **seq**: its place in the log, which grows across every output.
+  to one output, at a **seq**: its place in the log, which grows across every output, and is
+  never given twice.
   Its producer defines its `type` and `data`; the bus knows no type.
 - A **consumer** is a reader, named `<name>@<machine id>`: the machine id is the id of the bus
   of the machine it runs on, which `herdr-bus id` prints there, on the machine's own bus: with
@@ -52,7 +53,8 @@ Producers don't know their consumers, and a consumer with no connection simply h
 A message's id is a UUID. When you give none, the bus gives a fresh one. A program that may retry a
 publish, after a crash or a timeout, makes the id itself before the first attempt and passes the
 same one each time: a publish of an id already on the output adds nothing, keeps the message
-that is there, and prints its seq. A program whose own ids are not UUIDs derives each one from
+that is there, and prints its seq. Once a prune deleted that message, the same id makes a new
+one. A program whose own ids are not UUIDs derives each one from
 its own id with UUIDv5, in a namespace of its own that never changes, so that the same thing
 always gets the same id.
 
@@ -79,8 +81,8 @@ least once, so handle a message twice without harm, keyed on its id. The bus has
 handling. A message you cannot handle is yours to decide: acknowledge it to skip it, or stop
 there and leave it for the next pull. A message whose type you don't handle, acknowledge.
 
-Never acknowledge a message before you handled it: the bus refuses a seq the connection does not
-read, but not a seq you skipped.
+Never acknowledge a message before you handled it: the bus refuses a seq past the cursor that the
+connection does not read, but not a seq you skipped.
 
 ## Asking and answering
 
@@ -101,7 +103,8 @@ With `--json`, it prints `{"seq": 44, "id": "…", "reply": <the reply's data>}`
 The request is matched to its reply by its seq; you never name an output for the reply. Give
 the request an id of your own, made before the first attempt, when you may ask again
 after a crash or an error: asking again under the same id is the same request, with its first
-deadline, its data and its reply, which comes at once when it has one. An id names one
+deadline, its data and its reply, which comes at once when it has one. Once a prune deleted the
+request, the same id asks a new one. An id names one
 question: a different question gets a new id.
 
 A program that answers is a consumer connected to the output requests come on, and the only
@@ -196,8 +199,15 @@ misspelt name for one: a name the bus has never seen is no error, so look for yo
 `herdr-bus connections`. `herdr-bus id` prints this bus's id.
 
 `herdr-bus disconnect`, `herdr-bus enable` and `herdr-bus disable` change a connection: other
-programs rely on theirs, so change one only when you made it or were asked to. The log keeps
-every message: nothing deletes one.
+programs rely on theirs, so change one only when you made it or were asked to.
+
+`herdr-bus prune` deletes the messages older than a margin that every connection reading them
+has acknowledged, then rewrites the file so that the space goes back to the disk. It keeps a
+request still waiting for its reply. A connection that nothing moves any more holds back every
+message after its cursor: the prune names it, with how many it holds, and never overrides it.
+A deletion cannot be undone, and other writers wait while the file is rewritten: prune only a
+bus whose upkeep is yours, or when you were asked to, and read its dry run first. After a
+prune, a connection made from the beginning starts at the oldest message left.
 
 `herdr-bus delete` deletes an output that is no longer used, such as one of a program that was
 uninstalled, and the connections to it; the taps stay. Its messages stay, for the taps that

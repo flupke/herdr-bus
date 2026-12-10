@@ -133,6 +133,20 @@ enum Command {
     },
     /// Print one message.
     Message { seq: Seq },
+    /// Delete the messages older than a margin that every connection reading them has
+    /// acknowledged, taps and disabled ones included, then rewrite the file so that the space
+    /// goes back to the disk. A request still waiting for its reply stays. Print how many it
+    /// deleted, and each connection that holds older messages back: remove one that nothing
+    /// moves any more with `disconnect`. Other writers wait while the file is rewritten.
+    Prune {
+        /// How long ago a message was published, at least, to go: such as 7d, 12h or 0s.
+        #[arg(long, value_name = "DURATION", value_parser = parse_age)]
+        older_than: std::time::Duration,
+        /// Print how many messages it would delete and what holds messages back, and delete
+        /// nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Print this machine's bus id, which ends the names of its consumers.
     Id,
     /// Print the skill that teaches an agent to use the bus, a SKILL.md.
@@ -313,6 +327,10 @@ fn execute(cli: Cli) -> Done {
         | Command::Reply { .. } => run_log(&bus, cli.command),
         Command::Outputs => outputs_report(&bus),
         Command::Delete { output } => delete_report(&bus, &output),
+        Command::Prune {
+            older_than,
+            dry_run,
+        } => prune_report(&bus, older_than, dry_run),
         _ => run_connections(&bus, cli.command),
     }
     .map(Some)
@@ -398,6 +416,44 @@ fn delete_report(bus: &Bus, output: &str) -> Result<Report, Box<dyn std::error::
         &json!({ "deleted": output, "disconnected": removed }),
         text,
     ))
+}
+
+fn prune_report(
+    bus: &Bus,
+    older_than: std::time::Duration,
+    dry_run: bool,
+) -> Result<Report, Box<dyn std::error::Error>> {
+    let pruned = if dry_run {
+        bus.prune_dry_run(older_than)?
+    } else {
+        bus.prune(older_than)?
+    };
+    let mut text = if dry_run {
+        format!("would delete: {} (dry run)\n", pruned.deleted)
+    } else {
+        format!("deleted: {}\n", pruned.deleted)
+    };
+    for held in &pruned.held {
+        let _ = writeln!(
+            text,
+            "held by {}\t{} -> {}\t{} unacknowledged\tthe oldest published {}",
+            held.connection, held.output, held.consumer, held.messages, held.oldest
+        );
+    }
+    let file = &pruned.file;
+    let state = match (file.rewritten, &file.failure) {
+        (true, None) => "file rewritten".to_owned(),
+        (true, Some(why)) => format!("file rewritten, but {why}"),
+        (false, Some(why)) => format!("file not rewritten: {why}"),
+        (false, None) if dry_run => "file not rewritten (dry run)".to_owned(),
+        (false, None) => "file not rewritten: no space to give back".to_owned(),
+    };
+    let _ = writeln!(
+        text,
+        "{state}: {} bytes, {} before",
+        file.after, file.before
+    );
+    Ok(Report::new(&pruned, text))
 }
 
 fn run_connections(bus: &Bus, command: Command) -> Result<Report, Box<dyn std::error::Error>> {
@@ -501,6 +557,14 @@ impl Publish {
         }
         Ok(message)
     }
+}
+
+fn parse_age(text: &str) -> Result<std::time::Duration, String> {
+    let span: jiff::Span = text.parse().map_err(|error| format!("{error}"))?;
+    let age = span
+        .to_duration(jiff::SpanRelativeTo::days_are_24_hours())
+        .map_err(|_| format!("{text}: give it in weeks, days or less, such as 7d"))?;
+    std::time::Duration::try_from(age).map_err(|_| format!("{text} is negative"))
 }
 
 fn parse_link(text: &str) -> Result<(String, String), String> {

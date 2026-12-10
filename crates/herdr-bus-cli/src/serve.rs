@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use herdr_bus::{Bus, ConnectionId, Error as BusError, Outcome, Seq, Timestamp, Uuid};
 use herdr_bus_client::protocol::{Call, Line};
 
+use crate::ask::outcome;
 use crate::watch::{BACKSTOP, SETTLE, instant_of, watch};
 
 enum Event {
@@ -112,7 +113,7 @@ impl Session {
     fn settle(&mut self, out: &mut impl Write) -> Result<(), Box<dyn Error>> {
         self.nearest = None;
         for (seq, id) in std::mem::take(&mut self.asked) {
-            match self.bus.outcome(seq)? {
+            match outcome(&self.bus, seq)? {
                 Outcome::Pending { deadline } => {
                     self.nearest = Some(self.nearest.map_or(deadline, |n| n.min(deadline)));
                     self.asked.push((seq, id));
@@ -247,3 +248,7 @@ fn is_broken_pipe(error: &(dyn Error + 'static)) -> bool {
         .downcast_ref::<io::Error>()
         .is_some_and(|error| error.kind() == io::ErrorKind::BrokenPipe)
 }
+
+#[cfg(test)]
+#[path = "serve.tests.rs"]
+mod tests;

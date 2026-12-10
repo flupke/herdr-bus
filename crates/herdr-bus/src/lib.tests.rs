@@ -6,6 +6,7 @@ use serde_json::json;
 use tempfile::TempDir;
 
 use super::*;
+use jiff::Timestamp;
 
 struct Fixture {
     _dir: TempDir,
@@ -300,7 +301,7 @@ fn a_file_of_a_newer_schema_is_refused_unchanged() {
 }
 
 #[test]
-fn concurrent_publishers_and_consumers_lose_nothing() {
+fn concurrent_publishers_consumers_and_prunes_lose_nothing() {
     const PER_PRODUCER: usize = 200;
     let Fixture { bus, path, .. } = &fixture();
     bus.connect("hook", TAP, Start::Now).unwrap();
@@ -332,6 +333,12 @@ fn concurrent_publishers_and_consumers_lose_nothing() {
                 }
             });
         }
+        scope.spawn(|| {
+            let pruner = Bus::open(path).unwrap();
+            while producing.load(Ordering::SeqCst) > 0 {
+                pruner.prune(std::time::Duration::ZERO).unwrap();
+            }
+        });
         let inbox = scope.spawn(|| consume("inbox"));
         let tapped = scope.spawn(|| consume("hook"));
         (inbox.join().unwrap(), tapped.join().unwrap())
@@ -459,4 +466,104 @@ fn only_a_request_is_taken_or_replied_to() {
         bus.request("nowhere", &message("a"), HOUR),
         Err(Error::UnknownOutput(_))
     ));
+}
+
+fn published_two_hours_ago(bus: &Bus, seqs: &[Seq]) {
+    let then = Timestamp::now() - jiff::SignedDuration::from_hours(2);
+    for seq in seqs {
+        bus.sql
+            .execute(
+                "UPDATE messages SET published = ?1 WHERE seq = ?2",
+                rusqlite::params![then.to_string(), seq.0],
+            )
+            .unwrap();
+    }
+}
+
+#[test]
+fn a_prune_deletes_the_old_messages_every_connection_acknowledged() {
+    let Fixture {
+        bus, connection, ..
+    } = &fixture();
+    let tap = bus.connect("hook", TAP, Start::Now).unwrap();
+    bus.declare(&Output::new("unread")).unwrap();
+    let acked = bus.publish("events", &message("acked")).unwrap();
+    let unacked = bus.publish("events", &message("unacked")).unwrap();
+    let lone = bus.publish("unread", &message("lone")).unwrap();
+    let young = bus.publish("unread", &message("young")).unwrap();
+    published_two_hours_ago(bus, &[acked, unacked, lone]);
+    bus.ack(*connection, acked).unwrap();
+    bus.ack(tap, young).unwrap();
+    let held = |pruned: &Pruned| {
+        pruned
+            .held
+            .iter()
+            .map(|held| (held.connection, held.messages))
+            .collect::<Vec<_>>()
+    };
+
+    let dry = bus.prune_dry_run(HOUR).unwrap();
+    assert_eq!((dry.deleted, held(&dry)), (2, vec![(*connection, 1)]));
+    assert!(!dry.file.rewritten);
+    assert!(bus.message(acked).is_ok());
+
+    let pruned = bus.prune(HOUR).unwrap();
+    assert_eq!((pruned.deleted, held(&pruned)), (2, vec![(*connection, 1)]));
+    for gone in [acked, lone] {
+        assert!(matches!(bus.message(gone), Err(Error::UnknownMessage(_))));
+    }
+    assert!(bus.message(young).is_ok());
+    assert_eq!(names(&bus.pull("inbox", 50).unwrap()), ["unacked"]);
+    bus.ack(*connection, acked).unwrap();
+    assert_eq!(bus.connection(*connection).unwrap().cursor, acked);
+
+    let again = bus.publish("events", &message("acked")).unwrap();
+    assert!(again > young);
+    assert_eq!(bus.prune(HOUR).unwrap().deleted, 0);
+}
+
+#[test]
+fn a_prune_keeps_a_request_waiting_for_its_reply() {
+    let Fixture {
+        bus, connection, ..
+    } = &fixture();
+    let waiting = bus.request("events", &message("waiting"), HOUR).unwrap();
+    let replied = bus.request("events", &message("replied"), HOUR).unwrap();
+    bus.reply(replied, json!("done")).unwrap();
+    let expired = bus
+        .request("events", &message("expired"), std::time::Duration::ZERO)
+        .unwrap();
+    bus.ack(*connection, expired).unwrap();
+
+    assert_eq!(bus.prune(std::time::Duration::ZERO).unwrap().deleted, 2);
+    assert!(matches!(bus.outcome(waiting), Ok(Outcome::Pending { .. })));
+    for gone in [replied, expired] {
+        assert!(matches!(bus.outcome(gone), Err(Error::NotARequest(_))));
+    }
+}
+
+#[test]
+fn a_prune_gives_the_space_of_what_it_deleted_back_to_the_disk() {
+    let Fixture {
+        bus,
+        connection,
+        path,
+        ..
+    } = &fixture();
+    let on_disk = || {
+        let wal = path.with_file_name("bus.db-wal");
+        std::fs::metadata(path).unwrap().len() + std::fs::metadata(wal).map_or(0, |m| m.len())
+    };
+    let big = json!("x".repeat(100_000));
+    let mut last = Seq(0);
+    for n in 0..50 {
+        let data = Message::new("big", big.clone()).id(message(&n.to_string()).id);
+        last = bus.publish("events", &data).unwrap();
+    }
+    bus.ack(*connection, last).unwrap();
+    let full = on_disk();
+
+    let pruned = bus.prune(std::time::Duration::ZERO).unwrap();
+    assert_eq!((pruned.file.rewritten, pruned.file.failure), (true, None));
+    assert!(on_disk() < full / 10, "{} of {full} bytes", on_disk());
 }

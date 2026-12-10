@@ -42,6 +42,7 @@ fn timeless(mut value: Value) -> Value {
                     "deadline",
                     "taken",
                     "replied",
+                    "oldest",
                 ];
                 if times.contains(&key.as_str()) && field.is_string() {
                     *field = json!("<time>");
@@ -390,4 +391,48 @@ fn a_request_prints_its_reply_and_its_consumer_reads_the_documented_json() {
         timeless(json(db, &["pull", "answerer"], None))[0]["request"],
         json!({ "deadline": "<time>", "taken": true, "replied": true })
     );
+}
+
+#[test]
+fn a_prune_prints_the_documented_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = &dir.path().join("bus.db");
+    let id = json(db, &["id"], None)["id"].as_str().unwrap().to_owned();
+    json(db, &["declare", "events"], None);
+    json(db, &["connect", "inbox", "events"], None);
+    for n in ["1", "2"] {
+        json(db, &["publish", "events", "--type", "t", "--data", n], None);
+    }
+    json(db, &["ack", "1", "1"], None);
+    let sizeless = |mut pruned: Value| {
+        for side in ["before", "after"] {
+            assert!(pruned["file"][side].as_u64().is_some_and(|bytes| bytes > 0));
+            pruned["file"][side] = json!("<bytes>");
+        }
+        assert!(pruned["file"]["rewritten"].is_boolean());
+        pruned["file"]["rewritten"] = json!("<bool>");
+        timeless(pruned)
+    };
+    let report = |dry_run: bool| {
+        json!({
+            "dry_run": dry_run,
+            "deleted": 1,
+            "held": [{
+                "connection": 1,
+                "consumer": format!("inbox@{id}"),
+                "output": "events",
+                "messages": 1,
+                "oldest": "<time>",
+            }],
+            "file": {"before": "<bytes>", "after": "<bytes>", "rewritten": "<bool>"},
+        })
+    };
+
+    let dry = json(db, &["prune", "--older-than", "0s", "--dry-run"], None);
+    assert_eq!(dry["file"]["rewritten"], json!(false));
+    assert_eq!(sizeless(dry), report(true));
+    let pruned = json(db, &["prune", "--older-than", "0s"], None);
+    assert_eq!(sizeless(pruned), report(false));
+    let week = json(db, &["prune", "--older-than", "7d"], None);
+    assert_eq!((&week["deleted"], &week["held"]), (&json!(0), &json!([])));
 }

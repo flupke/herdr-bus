@@ -112,7 +112,7 @@ thread_local! {
 
 /// `SQLite`'s own busy timeout sleeps up to 100 ms between tries, so a writer starves while
 /// others write back to back, each holding the lock through its commit's fsync.
-fn wait_for_lock(tries: i32) -> bool {
+pub(crate) fn wait_for_lock(tries: i32) -> bool {
     let now = Instant::now();
     if tries == 0 {
         WAITING_SINCE.set(now);
