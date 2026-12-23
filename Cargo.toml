@@ -17,8 +17,8 @@ jiff = { version = "0.2", features = ["serde"] }
 # What `herdr-bus serve` watches the bus file's folder with; herdr-bowtie takes the same.
 notify = "8.2"
 # herdr-bowtie and herdr-ruminate link SQLite through rusqlite too: two versions of it in one
-# build fail to link, so keep this one theirs (README.md, Using it from an app).
-rusqlite = { version = "0.38", features = ["bundled"] }
+# build fail to link, so this range keeps theirs in it (README.md, Using it from an app).
+rusqlite = { version = ">=0.38, <0.40", features = ["bundled"] }
 # What the client kills the process group of the command it ran with; herdr-bowtie takes the same.
 rustix = { version = "1.1", features = ["process"] }
 serde = { version = "1.0", features = ["derive"] }
