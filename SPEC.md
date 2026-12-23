@@ -12,7 +12,8 @@ Two pieces:
 
 - **herdr-bus**: Rust crates, a library and the `herdr-bus` command,
   storing messages in one SQLite file, used as a log with one cursor per
-  connection, which grows at its end and loses only what a prune deletes.
+  connection, which grows at its end and loses only what a prune deletes, or
+  the last commits before a power loss (Storage).
 - **herdr-patch**: a herdr-app mod that lists the outputs and the
   consumers, connects them, and shows messages and cursors.
 
@@ -98,9 +99,18 @@ ack it to skip it, or leave it unacked to stop there.
 
 - One file: `$XDG_DATA_HOME/herdr-bus/bus.db` (default
   `~/.local/share/herdr-bus/bus.db`), overridable with `HERDR_BUS_DB`.
-- `journal_mode=WAL`, `foreign_keys=ON`. A connection waits up to 5 s for a
-  lock, trying again within about a millisecond, so that a writer gets a turn
-  far more often while others write back to back.
+- `journal_mode=WAL`, `synchronous=NORMAL`, `foreign_keys=ON`. A connection
+  waits up to 5 s for a lock (`busy_timeout=5000`, through a busy handler of
+  the crate's own), trying again within about a millisecond, so that a writer
+  gets a turn far more often while others write back to back.
+- With `synchronous=NORMAL`, the syncs are left to checkpoints, so a slow disk
+  rarely makes queued writers time out. Two syncs still run under a lock that
+  writers wait for: the first commit's after the write-ahead file starts over,
+  and those of the checkpoint the last program to close the file makes.
+- A program's crash loses nothing. A power loss or a kernel crash leaves the
+  file consistent, but can lose the last commits: a message whose publish
+  succeeded, whose seq the bus then gives again, or an ack, whose message then
+  comes back.
 - Schema version in `PRAGMA user_version`; the crate migrates on open. A
   file whose version is newer than the crate knows is refused with a clear
   error, before any write (another program's newer build opened it first).
@@ -134,7 +144,7 @@ CREATE TABLE messages (
 CREATE INDEX messages_by_output ON messages (output, seq);
 
 CREATE TABLE connections (
-  id       INTEGER PRIMARY KEY AUTOINCREMENT, -- never reused: a stale id acks nothing
+  id       INTEGER PRIMARY KEY AUTOINCREMENT, -- a removal never frees it: a stale id acks nothing
   consumer TEXT NOT NULL,                -- always "<name>@<machine id>"
   output   TEXT NOT NULL,                -- an output's name, or '*' for a tap
   enabled  INTEGER NOT NULL DEFAULT 1,
@@ -561,8 +571,8 @@ A prune deletes a message when all three hold:
 A request goes with its reply, and a message with its id: the same id
 published again makes a new message. `message` and `outcome` answer as for
 a seq the bus never gave, and a connection made from the beginning starts
-at the oldest message left. A seq is never given twice, also once every
-message is gone (`AUTOINCREMENT`).
+at the oldest message left. A prune never frees a seq to be given again, even
+once every message is gone (`AUTOINCREMENT`).
 
 It deletes in writes of at most 500 messages, with a 20 ms pause between
 them, so that other programs keep writing. Each write reads the

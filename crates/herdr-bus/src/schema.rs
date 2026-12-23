@@ -95,6 +95,7 @@ pub(crate) fn open(path: &Path) -> Result<(Connection, Uuid)> {
     connection.busy_handler(Some(wait_for_lock))?;
     let applied = refuse_newer(&connection, path)?;
     use_wal(&connection)?;
+    connection.pragma_update(None, "synchronous", "NORMAL")?;
     connection.pragma_update(None, "foreign_keys", "ON")?;
     if applied < known() {
         migrate(&mut connection, path)?;
@@ -111,7 +112,7 @@ thread_local! {
 }
 
 /// `SQLite`'s own busy timeout sleeps up to 100 ms between tries, so a writer starves while
-/// others write back to back, each holding the lock through its commit's fsync.
+/// others write back to back.
 pub(crate) fn wait_for_lock(tries: i32) -> bool {
     let now = Instant::now();
     if tries == 0 {

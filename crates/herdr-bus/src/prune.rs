@@ -68,7 +68,7 @@ impl Bus {
     ///
     /// A deleted message is gone: [`Bus::message`] no longer finds it, and its id, published
     /// again, makes a new message. An ack at or below a connection's cursor changes nothing,
-    /// deleted message or not. A seq is never given twice.
+    /// deleted message or not. A prune never frees a seq to be given again.
     pub fn prune(&self, older_than: Duration) -> Result<Pruned> {
         self.prune_as(older_than, false)
     }

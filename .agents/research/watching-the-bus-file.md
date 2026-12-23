@@ -21,3 +21,6 @@ after the event read the previous seq every time on ext4 (100 of 100 commits of 
 of 200 of a writer that keeps the file open, 49 of 200 on tmpfs); 30 ms after it, it missed none
 of 50. A watcher pulls once the folder has been quiet for some tens of milliseconds after the
 event, and a long-lived one also pulls now and then, which bounds a miss on a slow sync.
+
+These counts were taken under `synchronous=FULL`. The bus now sets `synchronous=NORMAL`, under
+which most commits skip that sync, so the write is readable sooner after the event.

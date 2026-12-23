@@ -15,9 +15,10 @@ you run a command for the first time.
 - An **output** is a named place messages are published on, such as `reviewer-comments`. Its
   name is the bus's, whoever publishes on it: several programs may.
 - A **message** is an envelope, `id`, `type`, `subject`, `time`, `data` and `links`, appended
-  to one output, at a **seq**: its place in the log, which grows across every output, and is
-  never given twice.
-  Its producer defines its `type` and `data`; the bus knows no type.
+  to one output, at a **seq**: its place in the log, which grows across every output.
+  Its producer defines its `type` and `data`; the bus knows no type. A power loss or a kernel
+  crash can lose the last messages, even ones whose publish succeeded, and the bus then gives
+  their seqs again: tell messages apart by `id`, not by seq.
 - A **consumer** is a reader, named `<name>@<machine id>`: the machine id is the id of the bus
   of the machine it runs on, which `herdr-bus id` prints there, on the machine's own bus: with
   `--db` or `HERDR_BUS_DB` naming another file, it prints that file's id. On its own machine, its bare `<name>`
