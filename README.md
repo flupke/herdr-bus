@@ -115,8 +115,10 @@ The bus does no cross-machine work: a program reaches another machine's bus thro
 there, or by running the command there, such as through `hc exec --on <machine> herdr-bus …`.
 
 `herdr_bus::Timestamp`, a message's `time`, is `jiff`'s, re-exported. The bus links SQLite
-through `rusqlite` 0.38 with its `bundled` feature. An app that links SQLite through `rusqlite`
-too must take the same version: two versions of it in one build fail to link.
+through `rusqlite` 0.38 or 0.39 with its `bundled` feature. An app that links SQLite through
+`rusqlite` too picks either one, and Cargo gives the bus the same: two versions of it in one build
+fail to link. Take 0.39: 0.38 bundles SQLite 3.51.1, where a thread that opens a database file can
+deadlock with one that closes it.
 
 ## License
 
