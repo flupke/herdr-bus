@@ -112,13 +112,19 @@ impl Session {
 
     fn settle(&mut self, out: &mut impl Write) -> Result<(), Box<dyn Error>> {
         self.nearest = None;
-        for (seq, id) in std::mem::take(&mut self.asked) {
-            match outcome(&self.bus, seq)? {
-                Outcome::Pending { deadline } => {
+        let mut asked = std::mem::take(&mut self.asked).into_iter();
+        for (seq, id) in asked.by_ref() {
+            match outcome(&self.bus, seq) {
+                Err(error) if error.is_busy() => {
+                    self.asked.push((seq, id));
+                    break;
+                }
+                Err(error) => return Err(error.into()),
+                Ok(Outcome::Pending { deadline }) => {
                     self.nearest = Some(self.nearest.map_or(deadline, |n| n.min(deadline)));
                     self.asked.push((seq, id));
                 }
-                Outcome::Replied(reply) => send(
+                Ok(Outcome::Replied(reply)) => send(
                     out,
                     &Line::Reply {
                         to: seq,
@@ -126,23 +132,24 @@ impl Session {
                         data: reply.data,
                     },
                 )?,
-                Outcome::TimedOut { taken } => {
+                Ok(Outcome::TimedOut { taken }) => {
                     send(out, &Line::Timeout { to: seq, id, taken })?;
                 }
             }
         }
+        self.asked.extend(asked);
         Ok(())
     }
 
     fn answer(&mut self, line: &str, out: &mut impl Write) -> io::Result<()> {
         let answer = match serde_json::from_str::<Call>(line) {
-            Ok(call) => self.carry_out(call).unwrap_or_else(Line::Error),
+            Ok(call) => self.carry_out(call).unwrap_or_else(|refusal| refusal),
             Err(error) => Line::Error(format!("not a line of the session: {error}")),
         };
         send(out, &answer)
     }
 
-    fn carry_out(&mut self, call: Call) -> Result<Line, String> {
+    fn carry_out(&mut self, call: Call) -> Result<Line, Line> {
         let bus = &self.bus;
         match call {
             Call::GetMessages { limit } => self.get_messages(limit),
@@ -150,7 +157,7 @@ impl Session {
             Call::Publish { output, message } => {
                 let seq = bus
                     .publish(&output, &message)
-                    .map_err(|error| error.to_string())?;
+                    .map_err(|error| refusal(&error))?;
                 Ok(Line::Published {
                     seq,
                     id: message.id,
@@ -164,7 +171,7 @@ impl Session {
                 let timeout = Duration::from_millis(timeout_ms);
                 let seq = bus
                     .request(&output, &message, timeout)
-                    .map_err(|error| error.to_string())?;
+                    .map_err(|error| refusal(&error))?;
                 self.asked.push((seq, message.id));
                 Ok(Line::Requested {
                     seq,
@@ -173,24 +180,24 @@ impl Session {
             }
             Call::Take { seq } => Ok(Line::Taken {
                 seq,
-                state: bus.take(seq).map_err(|error| error.to_string())?,
+                state: bus.take(seq).map_err(|error| refusal(&error))?,
             }),
             Call::Reply { to, data } => {
-                bus.reply(to, data).map_err(|error| error.to_string())?;
+                bus.reply(to, data).map_err(|error| refusal(&error))?;
                 Ok(Line::Replied { to })
             }
         }
     }
 
-    fn get_messages(&mut self, limit: usize) -> Result<Line, String> {
+    fn get_messages(&mut self, limit: usize) -> Result<Line, Line> {
         if limit == 0 {
-            return Err("limit must be at least 1".to_owned());
+            return Err(Line::Error("limit must be at least 1".to_owned()));
         }
         self.notified = false;
         let deliveries = self
             .bus
             .pull(&self.consumer, limit)
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| refusal(&error))?;
         for delivery in &deliveries {
             let delivered = self
                 .delivered
@@ -201,20 +208,28 @@ impl Session {
         Ok(Line::Messages(deliveries))
     }
 
-    fn ack(&mut self, connection: ConnectionId, seq: Seq) -> Result<Line, String> {
+    fn ack(&mut self, connection: ConnectionId, seq: Seq) -> Result<Line, Line> {
         if self
             .delivered
             .get(&connection)
             .is_none_or(|delivered| seq > *delivered)
         {
-            return Err(format!(
+            return Err(Line::Error(format!(
                 "message {seq} was not delivered on connection {connection} in this session"
-            ));
+            )));
         }
         match self.bus.ack(connection, seq) {
             Ok(()) | Err(BusError::UnknownConnection(_)) => Ok(Line::Acked { connection, seq }),
-            Err(error) => Err(error.to_string()),
+            Err(error) => Err(refusal(&error)),
         }
+    }
+}
+
+fn refusal(error: &BusError) -> Line {
+    if error.is_busy() {
+        Line::Busy(error.to_string())
+    } else {
+        Line::Error(error.to_string())
     }
 }
 

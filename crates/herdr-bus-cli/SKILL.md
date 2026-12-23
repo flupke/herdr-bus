@@ -155,7 +155,8 @@ has a client for it in the `herdr-bus-client` crate.
   is refused.
 - Every line you send gets exactly one answer, in the order sent; notifies, and the replies and
   timeouts of your requests, come in between. A line `serve` cannot carry out gets
-  `{"error": "…"}`, and the session goes on.
+  `{"error": "…"}`, and the session goes on. One refused because another program kept the bus
+  file locked gets `{"busy": "…"}` instead: nothing was written, so send the same line again.
 - Close its stdin to end the session. Messages you did not acknowledge come back in the next.
 
 A session also writes on its machine's bus, which is how a program on another machine asks

@@ -247,6 +247,7 @@ dependencies = [
  "herdr-bus-client",
  "jiff",
  "notify",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

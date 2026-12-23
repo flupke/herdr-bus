@@ -63,6 +63,10 @@ pub enum Line {
     Taken { seq: Seq, state: Take },
     /// The answer to [`Call::Reply`]: the request has its reply, this one or an earlier one.
     Replied { to: Seq },
+    /// The answer to a line `serve` could not carry out because another program kept the bus
+    /// file locked, with `SQLite`'s words: nothing was written, the session goes on, and the
+    /// same line may pass later.
+    Busy(String),
     /// The answer to a line `serve` could not carry out; the session goes on.
     Error(String),
 }

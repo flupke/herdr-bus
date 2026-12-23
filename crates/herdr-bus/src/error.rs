@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use uuid::Uuid;
 
-use crate::{ConnectionId, Seq};
+use crate::{ConnectionId, Seq, schema};
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -47,4 +47,10 @@ pub enum Error {
     Expired(Seq),
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
+}
+
+impl Error {
+    pub fn is_busy(&self) -> bool {
+        matches!(self, Error::Sqlite(error) if schema::is_busy(error))
+    }
 }

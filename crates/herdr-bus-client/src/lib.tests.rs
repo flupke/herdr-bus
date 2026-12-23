@@ -62,3 +62,24 @@ fn a_session_silent_before_ready_fails_by_its_deadline_and_leaves_nothing() {
     );
     held.join().unwrap();
 }
+
+#[test]
+fn a_call_refused_for_a_lock_is_busy_and_the_session_goes_on() {
+    let mut serve = Command::new("sh");
+    serve.args([
+        "-c",
+        r#"echo '{"ready":{}}'
+read -r line; echo '{"busy":"database is locked"}'
+read -r line; echo '{"error":"no message 7"}'
+read -r line; echo '{"taken":{"seq":7,"state":"taken"}}'"#,
+    ]);
+    let client = Client::start(serve, "here", CONNECT_TIMEOUT).unwrap();
+    let busy = client.take(Seq(7));
+    assert!(
+        matches!(&busy, Err(Error::Busy(why)) if why == "database is locked"),
+        "{busy:?}"
+    );
+    let refused = client.take(Seq(7));
+    assert!(matches!(refused, Err(Error::Session(_))), "{refused:?}");
+    assert_eq!(client.take(Seq(7)).unwrap(), Take::Taken);
+}

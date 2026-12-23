@@ -26,6 +26,11 @@
 //! nothing: its first pull returns at once what waited, and a request asked again under its id
 //! is the same request.
 //!
+//! A call refused because another program kept the bus file locked returns [`Error::Busy`]:
+//! nothing was written, the session goes on, and the same call may pass later. An older `serve`
+//! refuses it with [`Error::Session`], which a lock that keeps the session from starting returns
+//! too.
+//!
 //! The session is one JSON line each way over the command's stdin and stdout: the lines of
 //! [`protocol`], which `serve` speaks too.
 
@@ -56,9 +61,14 @@ pub enum Error {
         program: String,
         source: std::io::Error,
     },
-    /// The session did not start, `serve` refused a call, or the session ended.
+    /// The session did not start, `serve` refused a call for another reason than a lock, or the
+    /// session ended.
     #[error("session: {0}")]
     Session(String),
+    /// `serve` refused a call because another program kept the bus file locked: nothing was
+    /// written, the session goes on, and the same call may pass later.
+    #[error("session: {0}")]
+    Busy(String),
     /// `serve` said nothing of a request [`GRACE`] past its deadline: the link went silent,
     /// and the request may have been taken.
     #[error(
@@ -195,7 +205,9 @@ impl Client {
     /// As `Bus::request`: asks `message` on `output` as a request, with a deadline `timeout`
     /// from now by the bus's clock, and waits for its reply or its timeout. It returns by then,
     /// whatever the link does: when `serve` has said nothing [`GRACE`] past it, it returns
-    /// [`Error::Silent`], and the request may have been taken. Asked again under the same id,
+    /// [`Error::Silent`], and the request may have been taken. `serve` waits 5 s for a locked bus
+    /// file before it refuses a call, so a request with a short timeout may return
+    /// [`Error::Silent`] where a longer one returns [`Error::Busy`]. Asked again under the same id,
     /// in this session or another, it is the same request, with its first deadline: asked
     /// again with a timeout shorter than that deadline leaves, it may return [`Error::Silent`]
     /// before the bus says what became of it.
@@ -328,6 +340,7 @@ impl Client {
             None => receiver.recv().map_err(|_| ()),
         };
         match got {
+            Ok(Ok(Line::Busy(error))) => Err(Error::Busy(error)),
             Ok(Ok(Line::Error(error))) => Err(Error::Session(error)),
             Ok(line) => line,
             Err(()) => unreachable!("a slot is answered before it goes"),
@@ -561,10 +574,7 @@ fn quote(text: &str) -> String {
 }
 
 fn unexpected(line: &Line) -> Error {
-    match line {
-        Line::Error(error) => Error::Session(error.clone()),
-        line => Error::Session(format!("serve answered out of turn: {line:?}")),
-    }
+    Error::Session(format!("serve answered out of turn: {line:?}"))
 }
 
 #[cfg(test)]

@@ -342,6 +342,13 @@ Rules:
   `serve` has said nothing `GRACE` (2 s) past it, it returns `Error::Silent`,
   and the request may have been taken. An older `serve` answers a line it
   does not know with an error, which the client returns as it is.
+- A call `serve` refuses because the bus file is locked returns
+  `Error::Busy`, and any other refusal `Error::Session`: after a busy one,
+  nothing was written, and the app may make the same call again. A
+  `request` whose timeout and `GRACE` end before `serve`'s 5 s wait for the
+  lock returns `Error::Silent` instead. A lock that keeps the session from
+  starting is `Error::Session`, and an older `serve` refuses every call with
+  it. In the library, `Error::is_busy` tells a lock from the other errors.
 - `Client::connect` with `Machine(name)` reads `hc machine ls --json`
   (`{"machines": [{"name", "target", "via", "state", …}]}`), and runs
   `ssh -o BatchMode=yes -o ControlMaster=no -o ConnectTimeout=15
@@ -519,6 +526,11 @@ Consumer → `serve`:
   not know; the session goes on. An ack of a seq past the
   highest the session delivered on that connection is refused: the consumer
   cannot have handled it.
+- `{"busy": "…"}`: the answer, instead of `error`, to a line refused because
+  another program kept the bus file locked past the 5 s busy timeout, with
+  SQLite's words. Nothing was written, the session goes on, and the same
+  line may pass later. A client crate that does not know this line ends its
+  session on it.
 
 A consumer with no connection, or whose connections went with their
 output, has no messages to give: `[]`. An ack on a connection removed since
@@ -543,7 +555,9 @@ the write can be read, so it looks at the file 30 ms after it, and once a
 second without one, as a backstop. Where it cannot watch the folder, it
 says so on stderr and looks once a second. It also wakes at the nearest
 deadline of the requests it waits on, and looks for their replies where it
-looks for new messages. `herdr-bus request` waits the same way.
+looks for new messages. `herdr-bus request` waits the same way. When the
+file is locked as it settles a request past its deadline, `serve` keeps the
+request and looks again.
 
 ## Shared types
 
