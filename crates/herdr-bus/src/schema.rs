@@ -137,13 +137,17 @@ fn create_private_dir(path: &Path) -> std::io::Result<()> {
 }
 
 /// Creates the bus file, empty, when it is missing, readable by its user alone: `SQLite` gives
-/// its `-wal` and `-shm` files the same mode.
+/// its `-wal` and `-shm` files the same mode. It never opens a file that is there: closing it would
+/// drop this process's `SQLite` locks on it, and another program would then delete its `-wal`.
 fn create_private_file(path: &Path) -> std::io::Result<()> {
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(path).map(drop)
+    match options.open(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        opened => opened.map(drop),
+    }
 }
 
 /// Switches a new file to WAL. The switch takes an exclusive lock that the busy handler of `SQLite`
