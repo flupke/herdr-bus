@@ -567,3 +567,46 @@ fn a_prune_gives_the_space_of_what_it_deleted_back_to_the_disk() {
     assert_eq!((pruned.file.rewritten, pruned.file.failure), (true, None));
     assert!(on_disk() < full / 10, "{} of {full} bytes", on_disk());
 }
+
+/// With `HERDR_BUS_CLAIMER` set, tries once to take that bus file for itself, as a program in
+/// exclusive locking mode does, and prints whether it got it.
+#[test]
+fn claimer_process() {
+    let Some(path) = std::env::var_os("HERDR_BUS_CLAIMER") else {
+        return;
+    };
+    let connection = rusqlite::Connection::open(path).unwrap();
+    connection.busy_timeout(std::time::Duration::ZERO).unwrap();
+    connection
+        .pragma_update(None, "locking_mode", "EXCLUSIVE")
+        .unwrap();
+    let claimed = connection.query_row("SELECT count(*) FROM messages", [], |row| {
+        row.get::<_, i64>(0)
+    });
+    println!("claimed={}", claimed.is_ok());
+}
+
+#[test]
+fn no_other_program_takes_the_bus_file_while_a_program_that_opened_it_twice_holds_it() {
+    let f = fixture();
+    f.bus.publish("events", &message("first")).unwrap();
+    let _again = Bus::open(&f.path).unwrap();
+
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "tests::claimer_process",
+            "--nocapture",
+            "--test-threads",
+            "1",
+        ])
+        .env("HERDR_BUS_CLAIMER", &f.path)
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let claimed = stdout
+        .lines()
+        .find_map(|line| line.split_once("claimed=").map(|(_, claimed)| claimed));
+    assert_eq!(claimed, Some("false"), "{stdout}");
+}
